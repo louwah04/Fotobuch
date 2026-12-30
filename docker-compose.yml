@@ -1,0 +1,70 @@
+services:
+  # One-shot helper so the bind-mounted ./data directory is writable by the
+  # non-root container user (uid/gid 1000) on every host.
+  init-data:
+    image: busybox:1.36
+    user: "0:0"
+    command: ["sh", "-c", "mkdir -p /data/ai /data/guard && chown -R 1000:1000 /data"]
+    volumes:
+      - ./data:/data
+    restart: "no"
+
+  app:
+    build:
+      context: .
+    image: fotobuch:local
+    restart: unless-stopped
+    depends_on:
+      init-data:
+        condition: service_completed_successfully
+    ports:
+      - "${APP_PORT:-8080}:8080"
+    environment:
+      FOTOBUCH_DATA_DIR: /data
+      PORT: "8080"
+      HOST: 0.0.0.0
+      NODE_OPTIONS: --max-old-space-size=1024
+      # Set to 1 when serving the app over HTTPS (recommended behind a TLS proxy).
+      FOTOBUCH_COOKIE_SECURE: "${FOTOBUCH_COOKIE_SECURE:-0}"
+      INITIAL_ADMIN_USER: "${INITIAL_ADMIN_USER:-admin}"
+      INITIAL_ADMIN_PASSWORD: "${INITIAL_ADMIN_PASSWORD:-}"
+      INITIAL_ADMIN_DISPLAY_NAME: "${INITIAL_ADMIN_DISPLAY_NAME:-Administrator}"
+      INITIAL_EDITOR_USER: "${INITIAL_EDITOR_USER:-}"
+      INITIAL_EDITOR_PASSWORD: "${INITIAL_EDITOR_PASSWORD:-}"
+      INITIAL_EDITOR_DISPLAY_NAME: "${INITIAL_EDITOR_DISPLAY_NAME:-Editor}"
+      MCP_TOKEN: "${MCP_TOKEN:-}"
+      NEXTCLOUD_URL: "${NEXTCLOUD_URL:-}"
+      NEXTCLOUD_USER: "${NEXTCLOUD_USER:-}"
+      NEXTCLOUD_APP_PASSWORD: "${NEXTCLOUD_APP_PASSWORD:-}"
+      NEXTCLOUD_ROOT: "${NEXTCLOUD_ROOT:-/photos}"
+      NEXTCLOUD_TLS_INSECURE: "${NEXTCLOUD_TLS_INSECURE:-0}"
+    volumes:
+      - ./data:/data
+    security_opt:
+      - no-new-privileges:true
+
+  # Optional local AI tagging worker. Start it with:
+  #   docker compose --profile ai up -d --build
+  # Download the model first: scripts/download-models.sh (see README.md).
+  ai-worker:
+    profiles: ["ai"]
+    build:
+      context: ./ai-worker
+    image: fotobuch-ai-worker:local
+    restart: unless-stopped
+    depends_on:
+      init-data:
+        condition: service_completed_successfully
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["while true; do python /worker/worker.py; sleep 60; done"]
+    environment:
+      FOTOBUCH_DATA_DIR: /data
+      AI_MODEL_PATH: /data/ai/model.onnx
+      AI_LABELS_PATH: /data/ai/labels.txt
+      AI_BATCH: "${AI_BATCH:-20}"
+      AI_MAX_PHOTOS: "${AI_MAX_PHOTOS:-200}"
+      AI_THREADS: "${AI_THREADS:-1}"
+    volumes:
+      - ./data:/data
+    security_opt:
+      - no-new-privileges:true

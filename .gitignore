@@ -1,0 +1,39 @@
+# Dependencies
+node_modules/
+
+# Local runtime data, databases, sessions and logs (root only; server/data is tracked)
+/data/
+*.sqlite
+*.sqlite-*
+*.db
+*.log
+cookies.txt
+book-result.json
+upload-result.json
+payload.json
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Downloaded AI models are not committed; fetch them with scripts/download-models.sh
+*.onnx
+*.onnx.*
+/models/
+
+# Generated screenshots and exports
+/_shots/
+*.pdf
+
+# Test artifacts
+coverage/
+playwright-report/
+test-results/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.tmp

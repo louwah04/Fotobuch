@@ -1,0 +1,83 @@
+# AI mini-model batch job (Places365 ResNet18 ONNX under <PV>/ai/). Runs every minute
+# so newly uploaded/imported photos are tagged automatically. Short-lived CronJob, not a service.
+# Replace YOUR_NODE_NAME with the node that can mount the fotobuch-data volume; it must
+# also satisfy the PV node affinity in 10-storage.yaml.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: fotobuch-ai-worker
+  namespace: fotobuch
+  labels:
+    app.kubernetes.io/name: fotobuch
+    app.kubernetes.io/component: ai-worker
+spec:
+  schedule: "* * * * *"
+  suspend: false
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 120
+  successfulJobsHistoryLimit: 2
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 300
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: fotobuch
+            app.kubernetes.io/component: ai-worker
+        spec:
+          restartPolicy: OnFailure
+          nodeSelector:
+            kubernetes.io/hostname: YOUR_NODE_NAME
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            fsGroup: 1000
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: ai-worker
+              image: fotobuch-ai-worker:0.1.0
+              imagePullPolicy: IfNotPresent
+              env:
+                - name: FOTOBUCH_DATA_DIR
+                  value: /data
+                - name: AI_MODEL_PATH
+                  value: /data/ai/model.onnx
+                - name: AI_LABELS_PATH
+                  value: /data/ai/labels.txt
+                - name: AI_BATCH
+                  value: "20"
+                - name: AI_MAX_PHOTOS
+                  value: "200"
+                - name: AI_THREADS
+                  value: "1"
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+                seccompProfile:
+                  type: RuntimeDefault
+              resources:
+                requests:
+                  cpu: 250m
+                  memory: 512Mi
+                limits:
+                  cpu: "1"
+                  memory: 768Mi
+              volumeMounts:
+                - name: data
+                  mountPath: /data
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: data
+              persistentVolumeClaim:
+                claimName: fotobuch-data
+            - name: tmp
+              emptyDir:
+                sizeLimit: 256Mi
