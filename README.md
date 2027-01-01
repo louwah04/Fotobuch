@@ -199,8 +199,8 @@ local PersistentVolume, and an optional per-minute AI CronJob.
    the cluster runtime (or push to your registry and update the image references):
 
    ```sh
-   docker build -t fotobuch:0.2.11 .
-   docker save fotobuch:0.2.11 | sudo k3s ctr -n k8s.io images import -
+   docker build -t fotobuch:0.2.12 .
+   docker save fotobuch:0.2.12 | sudo k3s ctr -n k8s.io images import -
    ```
 
    For the optional AI worker:

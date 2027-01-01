@@ -246,7 +246,15 @@ async function restoreUI(ui = readUI()) {
       await openRebuildModal(ui.rebuild);
     } else if (ui.upload || ui.place?.ids?.length) {
       await openUploadModal(null, { restore: true, interrupted: !!ui.upload?.active });
-      if (ui.place?.ids?.length) showMissingPlacePrompt(null, ui.place.ids.map((id) => ({ id })), ui.place.folderHint || '');
+      if (ui.place?.ids?.length) {
+        // Only restore the place prompt for photos that still exist and still lack a place.
+        let photos = state.photos || [];
+        if (!photos.length) { try { photos = await loadPhotos(true); } catch {} }
+        const byId = new Map([...photos, ...(state.editorPhotos || [])].map((p) => [p.id, p]));
+        const stillMissing = ui.place.ids.map((id) => byId.get(id)).filter((p) => p && isMissingPlace(p));
+        if (stillMissing.length) showMissingPlacePrompt(null, stillMissing, ui.place.folderHint || '');
+        else clearUIKeys('place');
+      }
     }
     if (ui.lightbox?.id && !state.lightbox) {
       const id = ui.lightbox.id;
@@ -690,7 +698,13 @@ function createPlaceSearch(container, opts = {}) {
   input.addEventListener('focus', () => { const q = input.value.trim(); if (q.length >= 2 && !picked && q !== lastQuery && !timer) runSearch(); });
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { e.preventDefault(); if (current.length && !picked) choose(current[0]); }
-    else if (e.key === 'Escape') { results.classList.remove('open'); e.stopPropagation(); }
+    else if (e.key === 'Escape') {
+      const wasOpen = results.classList.contains('open');
+      results.classList.remove('open');
+      // Only swallow Escape while the suggestion list is open; otherwise let
+      // the modal/document handler close the surrounding prompt.
+      if (wasOpen) e.stopPropagation();
+    }
   });
   results.addEventListener('click', (e) => { const b = e.target.closest('button[data-i]'); if (b) choose(current[+b.dataset.i]); });
   return { get picked() { return picked; }, clear() { picked = null; input.value = ''; pickedEl.hidden = true; results.classList.remove('open'); } };
@@ -855,9 +869,13 @@ function uploadOne(file, onProgress, uploadBatch) {
     xhr.send(fd);
   });
 }
+function closePlacePrompt() {
+  $('#place-modal')?.remove();
+  clearUIKeys('place');
+}
 function showMissingPlacePrompt(layer, missing, folderHint) {
   $('#place-modal')?.remove();
-  if (!missing || !missing.length) return;
+  if (!missing || !missing.length) { clearUIKeys('place'); return; }
   const n = missing.length;
   const prompt = document.createElement('div'); prompt.className = 'modal-layer'; prompt.id = 'place-modal';
   prompt.innerHTML = `<div class="modal-sheet modal-sheet--place" role="dialog" aria-modal="true" aria-label="Ort zuweisen">
@@ -869,7 +887,7 @@ function showMissingPlacePrompt(layer, missing, folderHint) {
   </div>`;
   $('#overlays').appendChild(prompt);
   writeUI({ place: { ids: missing.map((x) => x.id), folderHint: folderHint || '' } });
-  const closePrompt = () => { prompt.remove(); clearUIKeys('place'); };
+  const closePrompt = closePlacePrompt;
   prompt.addEventListener('click', (e) => { if (e.target === prompt || e.target.closest('[data-place-skip]')) closePrompt(); });
   const search = createPlaceSearch($('#place-modal-search', prompt), { initial: folderHint || '', placeholder: 'Ort suchen, z. B. München', onPick: (p) => { $('#place-modal-apply', prompt).disabled = !p; } });
   const input = $('input', $('#place-modal-search', prompt));
@@ -886,7 +904,7 @@ function showMissingPlacePrompt(layer, missing, folderHint) {
       invalidateData();
       clearUIKeys('place');
       prompt.querySelector('.modal-sheet').innerHTML = `<div class="modal-head"><div><h2 class="display">Ort gesetzt</h2></div><button class="icon-btn" type="button" data-place-done aria-label="Schließen">×</button></div><p class="lede">„${esc(p.city)}${p.country ? ', ' + esc(p.country) : ''}“ wurde für ${r.updated} ${r.updated === 1 ? 'Foto' : 'Fotos'} gesetzt.</p><div class="modal-foot"><span class="fine"></span><button class="btn btn-dark" type="button" data-place-done><span>Weiter</span><span class="arr">→</span></button></div>`;
-      prompt.querySelector('.modal-sheet').addEventListener('click', (e) => { if (e.target.closest('[data-place-done]')) prompt.remove(); });
+      prompt.querySelector('.modal-sheet').addEventListener('click', (e) => { if (e.target.closest('[data-place-done]')) closePlacePrompt(); });
     } catch (err) { btn.disabled = false; toast(err.message || 'Ort konnte nicht gesetzt werden.'); }
   });
 }
@@ -1879,7 +1897,11 @@ function renderEditorShell() {
   tray.addEventListener('dragstart', (e) => {
     const b = e.target.closest('.ed-thumb'); if (!b) return;
     edDrag = { kind: 'photo', id: b.dataset.id };
-    e.dataTransfer.setData('text/photo-id', b.dataset.id); e.dataTransfer.effectAllowed = 'copy';
+    try {
+      e.dataTransfer.setData('text/photo-id', b.dataset.id);
+      e.dataTransfer.setData('text/plain', b.dataset.id);
+      e.dataTransfer.effectAllowed = 'copy';
+    } catch {}
   });
   $('#ed-only-free').addEventListener('change', (e) => { const cur = editorState(); if (!cur) return; cur.onlyFree = e.target.checked; refreshEditorTray(); });
   const spread = $('#ed-spread');
@@ -1900,14 +1922,16 @@ function renderEditorShell() {
     e.dataTransfer.setData('text/x-slot', JSON.stringify({ abs: edDrag.abs, slot: edDrag.slot }));
     e.dataTransfer.effectAllowed = 'move';
   });
+  const isEditorDrag = (e) => edDrag || [...(e.dataTransfer?.types || [])].some((t) => t === 'text/photo-id' || t === 'text/x-slot');
   spread.addEventListener('dragover', (e) => {
-    const zone = e.target.closest('.slot-hit'); if (!zone) return;
-    if (edDrag || [...(e.dataTransfer?.types || [])].some((t) => t === 'text/photo-id' || t === 'text/x-slot')) {
-      e.preventDefault();
-      try { e.dataTransfer.dropEffect = edDrag?.kind === 'slot' ? 'move' : 'copy'; } catch {}
-      spread.querySelectorAll('.slot-hit.over').forEach((z) => { if (z !== zone) z.classList.remove('over'); });
-      zone.classList.add('over');
-    }
+    if (!isEditorDrag(e)) return;
+    // Always accept internal editor drags over the spread so dropping beside a
+    // slot can never trigger the browser's default drop/navigation behavior.
+    e.preventDefault();
+    try { e.dataTransfer.dropEffect = edDrag?.kind === 'slot' ? 'move' : 'copy'; } catch {}
+    const zone = e.target.closest('.slot-hit');
+    spread.querySelectorAll('.slot-hit.over').forEach((z) => { if (z !== zone) z.classList.remove('over'); });
+    if (zone) zone.classList.add('over');
   });
   spread.addEventListener('dragleave', (e) => {
     const zone = e.target.closest('.slot-hit'); if (!zone) return;
@@ -1915,10 +1939,18 @@ function renderEditorShell() {
     zone.classList.remove('over');
   });
   spread.addEventListener('drop', (e) => {
-    const zone = e.target.closest('.slot-hit'); if (!zone) return;
-    e.preventDefault(); zone.classList.remove('over');
-    const ed = editorState(); if (!ed) return;
-    let photoId = e.dataTransfer.getData('text/photo-id'); let slotData = e.dataTransfer.getData('text/x-slot');
+    if (!isEditorDrag(e)) return;
+    e.preventDefault(); e.stopPropagation();
+    const zone = e.target.closest('.slot-hit');
+    if (!zone) {
+      spread.querySelectorAll('.slot-hit.over').forEach((z) => z.classList.remove('over'));
+      edDrag = null;
+      return;
+    }
+    zone.classList.remove('over');
+    const ed = editorState(); if (!ed) { edDrag = null; return; }
+    let photoId = ''; let slotData = '';
+    try { photoId = e.dataTransfer.getData('text/photo-id'); slotData = e.dataTransfer.getData('text/x-slot'); } catch {}
     if (!photoId && !slotData && edDrag) {
       if (edDrag.kind === 'photo') photoId = edDrag.id;
       else if (edDrag.kind === 'slot') { try { slotData = JSON.stringify({ abs: edDrag.abs, slot: edDrag.slot }); } catch {} }
@@ -2042,7 +2074,7 @@ function refreshEditorTray() {
       html += `<div class="ed-month-head">${d ? `${MONTHS[d.getMonth()]} ${d.getFullYear()}` : 'Ohne Datum'}</div>`;
     }
     const isUsed = used.has(p.id);
-    html += `<button class="ed-thumb${isUsed ? ' used' : ''}" type="button" draggable="true" data-action="tray-photo" data-id="${esc(p.id)}" title="${esc(p.filename)}"><img src="${p.thumb_url}" alt="${esc(p.filename)}" loading="lazy"></button>`;
+    html += `<button class="ed-thumb${isUsed ? ' used' : ''}" type="button" draggable="true" data-action="tray-photo" data-id="${esc(p.id)}" title="${esc(p.filename)}"><img src="${p.thumb_url}" alt="${esc(p.filename)}" draggable="false" loading="lazy"></button>`;
   }
   const grid = $('#ed-tray-grid'); if (!grid) return;
   if (!html) html = `<p class="ed-tray-note" style="grid-column:1/-1">${list.length ? 'Alle Fotos sind im Album.' : 'Noch keine Fotos.'}</p>`;
@@ -2700,7 +2732,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
   if ($('#lightbox')) { closeLightbox(); return; }
   if ($('#reader')) { closeReader(); return; }
-  if ($('#place-modal')) { $('#place-modal')?.remove(); return; }
+  if ($('#place-modal')) { closePlacePrompt(); return; }
   if ($('#bulk-place-modal')) { closeOverlays(); return; }
   if ($('#newbook-modal') || $('#nc-modal') || $('#upload-modal') || $('#rebuild-modal') || $('#add-album-modal')) { if (!uploading) closeOverlays(); }
 });
@@ -2720,9 +2752,26 @@ window.addEventListener('beforeunload', (e) => {
   if (state.editor?.dirty || uploading) { e.preventDefault(); e.returnValue = ''; }
 });
 // drag and drop upload onto the window while logged in
-window.addEventListener('dragover', (e) => { if (state.user && e.dataTransfer?.types?.includes('Files')) e.preventDefault(); });
+window.addEventListener('dragover', (e) => {
+  if (!state.user) return;
+  const types = [...(e.dataTransfer?.types || [])];
+  if (edDrag || types.includes('text/photo-id') || types.includes('text/x-slot')) {
+    e.preventDefault();
+    try { e.dataTransfer.dropEffect = edDrag?.kind === 'slot' ? 'move' : 'copy'; } catch {}
+    return;
+  }
+  if (types.includes('Files')) e.preventDefault();
+});
 window.addEventListener('drop', (e) => {
-  if (!state.user || !e.dataTransfer?.types?.includes('Files')) return;
+  const types = [...(e.dataTransfer?.types || [])];
+  // A photo/layout dragged inside the editor is never a file upload and must
+  // never open the upload/place prompt, even if it was dropped outside a slot.
+  if (edDrag || types.includes('text/photo-id') || types.includes('text/x-slot')) {
+    e.preventDefault();
+    edDrag = null;
+    return;
+  }
+  if (!state.user || !types.includes('Files')) return;
   e.preventDefault();
   if ($('#lightbox') || $('#reader')) return;
   const files = [...e.dataTransfer.files];

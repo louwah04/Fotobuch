@@ -54,7 +54,7 @@ spec:
               mountPath: /data
       containers:
         - name: guard
-          image: fotobuch:0.2.11
+          image: fotobuch:0.2.12
           imagePullPolicy: IfNotPresent
           args: ["node", "guard/guard.js"]
           env:
@@ -118,7 +118,7 @@ spec:
             - name: data
               mountPath: /data
         - name: app
-          image: fotobuch:0.2.11
+          image: fotobuch:0.2.12
           imagePullPolicy: IfNotPresent
           env:
             - name: FOTOBUCH_DATA_DIR
